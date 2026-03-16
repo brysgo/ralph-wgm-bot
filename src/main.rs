@@ -2,6 +2,7 @@ use std::env;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use std::io::{self, Write};
 use teloxide::prelude::*;
 use teloxide::utils::command::BotCommands;
 use teloxide::types::{ReplyParameters, MessageId};
@@ -10,6 +11,34 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use std::fs;
 use serde_json;
+use clap::{Parser, Subcommand};
+use std::process::Command as ShellCommand;
+
+#[derive(Parser)]
+#[command(name = "ralph-wgm-bot")]
+#[command(about = "A Telegram bot that reminds you of Ralph's wisdom.", long_about = None)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Run the bot (default)
+    Run,
+    /// Install the bot as a systemd service
+    Install,
+    /// Uninstall the systemd service
+    Uninstall,
+    /// Start the systemd service
+    Start,
+    /// Stop the systemd service
+    Stop,
+    /// Check the status of the systemd service
+    Status,
+    /// Interactively set up the .env file
+    Onboard,
+}
 
 struct BotState {
     active_timers: HashMap<ChatId, JoinHandle<()>>,
@@ -18,11 +47,11 @@ struct BotState {
 
 #[derive(BotCommands, Clone)]
 #[command(rename_rule = "lowercase", description = "These commands are supported:")]
-enum Command {
+enum BotCommand {
     #[command(description = "display this text.")]
     Help,
     #[command(description = "start the bot.")]
-    Start,
+    BotStart,
     #[command(description = "add a new quote.")]
     Add(String),
     #[command(description = "list all quotes.")]
@@ -34,7 +63,130 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<(), anyhow::Error> {
     dotenv::dotenv().ok();
+    let cli = Cli::parse();
+
+    match cli.command {
+        Some(Commands::Install) => install_service()?,
+        Some(Commands::Uninstall) => uninstall_service()?,
+        Some(Commands::Start) => manage_service("start")?,
+        Some(Commands::Stop) => manage_service("stop")?,
+        Some(Commands::Status) => manage_service("status")?,
+        Some(Commands::Onboard) => onboard()?,
+        Some(Commands::Run) | None => run_bot().await?,
+    }
+
+    Ok(())
+}
+
+fn onboard() -> Result<(), anyhow::Error> {
+    println!("Welcome to Ralph WGM Bot Onboarding!");
     
+    if fs::metadata(".env").is_ok() {
+        print!(".env file already exists. Overwrite? (y/N): ");
+        io::stdout().flush()?;
+        let mut input = String::new();
+        io::stdin().read_line(&mut input)?;
+        if !input.trim().eq_ignore_ascii_case("y") {
+            println!("Onboarding cancelled.");
+            return Ok(());
+        }
+    }
+
+    print!("Enter your Telegram Bot Token: ");
+    io::stdout().flush()?;
+    let mut token = String::new();
+    io::stdin().read_line(&mut token)?;
+    let token = token.trim();
+
+    if token.is_empty() {
+        return Err(anyhow::anyhow!("Token cannot be empty."));
+    }
+
+    fs::write(".env", format!("TELEGRAM_BOT_TOKEN={}\n", token))?;
+    println!(".env file created successfully!");
+    
+    Ok(())
+}
+
+fn install_service() -> Result<(), anyhow::Error> {
+    let exe_path = env::current_exe()?;
+    let current_dir = env::current_dir()?;
+    let user = env::var("USER").unwrap_or_else(|_| "root".to_string());
+    
+    let service_content = format!(
+        "[Unit]
+Description=Ralph WGM Bot Service
+After=network.target
+
+[Service]
+Type=simple
+User={user}
+WorkingDirectory={dir}
+ExecStart={exe} run
+Restart=always
+RestartSec=5
+EnvironmentFile={dir}/.env
+
+[Install]
+WantedBy=multi-user.target
+",
+        user = user,
+        dir = current_dir.display(),
+        exe = exe_path.display()
+    );
+
+    let service_path = "/etc/systemd/system/ralph-wgm-bot.service";
+    
+    println!("Creating service file at {}...", service_path);
+    if let Err(e) = fs::write(service_path, service_content) {
+        eprintln!("Failed to write service file: {}. Try running with sudo.", e);
+        return Err(anyhow::anyhow!(e));
+    }
+
+    println!("Reloading systemd daemon...");
+    ShellCommand::new("systemctl").arg("daemon-reload").status()?;
+    
+    println!("Enabling ralph-wgm-bot service...");
+    ShellCommand::new("systemctl").arg("enable").arg("ralph-wgm-bot").status()?;
+    
+    println!("Service installed and enabled successfully!");
+    println!("Run 'ralph-wgm-bot start' to start it.");
+    
+    Ok(())
+}
+
+fn uninstall_service() -> Result<(), anyhow::Error> {
+    println!("Stopping and disabling service...");
+    let _ = ShellCommand::new("systemctl").arg("stop").arg("ralph-wgm-bot").status();
+    let _ = ShellCommand::new("systemctl").arg("disable").arg("ralph-wgm-bot").status();
+    
+    let service_path = "/etc/systemd/system/ralph-wgm-bot.service";
+    if fs::metadata(service_path).is_ok() {
+        println!("Removing service file...");
+        fs::remove_file(service_path)?;
+    }
+    
+    println!("Reloading systemd daemon...");
+    ShellCommand::new("systemctl").arg("daemon-reload").status()?;
+    
+    println!("Service uninstalled successfully!");
+    Ok(())
+}
+
+fn manage_service(action: &str) -> Result<(), anyhow::Error> {
+    println!("Executing 'systemctl {} ralph-wgm-bot'...", action);
+    let status = ShellCommand::new("systemctl")
+        .arg(action)
+        .arg("ralph-wgm-bot")
+        .status()?;
+    
+    if !status.success() {
+        eprintln!("Failed to {} service. Try running with sudo.", action);
+    }
+    Ok(())
+}
+
+async fn run_bot() -> Result<(), anyhow::Error> {
     let token = env::var("TELEGRAM_BOT_TOKEN")
         .or_else(|_| env::var("TELOXIDE_TOKEN"))
         .expect("TELEGRAM_BOT_TOKEN must be set. Check your .env file.");
@@ -58,7 +210,7 @@ async fn main() -> Result<(), anyhow::Error> {
     let handler = Update::filter_message()
         .branch(
             dptree::entry()
-                .filter_command::<Command>()
+                .filter_command::<BotCommand>()
                 .endpoint(handle_command),
         )
         .branch(dptree::endpoint(handle_message));
@@ -120,7 +272,7 @@ async fn reset_debounce(
 async fn handle_command(
     bot: Bot,
     msg: Message,
-    cmd: Command,
+    cmd: BotCommand,
     state: Arc<Mutex<BotState>>,
 ) -> ResponseResult<()> {
     let chat_id = msg.chat.id;
@@ -130,10 +282,10 @@ async fn handle_command(
     println!("[{}] Received command from {}.", chat_id, from_user);
 
     let response = match cmd {
-        Command::Help | Command::Start => {
+        BotCommand::Help | BotCommand::BotStart => {
             "Hi! I'm Ralph! You can /add quotes, /list them, or /clear them. Or just talk to me!".to_string()
         }
-        Command::Add(quote) => {
+        BotCommand::Add(quote) => {
             let mut s = state.lock().await;
             if !quote.is_empty() {
                 s.quotes.push(quote);
@@ -143,7 +295,7 @@ async fn handle_command(
                 "Add what? I forgot.".to_string()
             }
         }
-        Command::List => {
+        BotCommand::List => {
             let s = state.lock().await;
             if s.quotes.is_empty() {
                 "My brain is empty!".to_string()
@@ -151,7 +303,7 @@ async fn handle_command(
                 format!("I know these things:\n{}", s.quotes.join("\n"))
             }
         }
-        Command::Clear => {
+        BotCommand::Clear => {
             let mut s = state.lock().await;
             s.quotes.clear();
             let _ = fs::write("quotes.json", "[]");
