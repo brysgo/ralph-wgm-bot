@@ -2,6 +2,9 @@
 name = "ralph-wgm-bot"
 version = "0.1.0"
 edition = "2021"
+description = "A Telegram bot that brings the wisdom of Ralph Wiggum to your chats with a smart debounce feature."
+license = "MIT"
+repository = "https://github.com/brysgo/ralph-wgm-bot"
 
 [dependencies]
 tokio = { version = "1.35", features = ["full"] }

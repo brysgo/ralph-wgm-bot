@@ -1,2 +1,16 @@
+# Rust artifacts
 /target
+Cargo.lock
+
+# Environment & secrets
 .env
+.env.*
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Misc
+*.rs.bk
+debug/
+release/
